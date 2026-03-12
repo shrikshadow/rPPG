@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+websockets
+opencv-python-headless
+mediapipe
+scipy
+numpy
+EMD-signal
+python-multipart

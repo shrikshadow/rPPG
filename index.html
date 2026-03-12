@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>rPPG Heart Rate Monitor</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: #0d0d0d;
+      color: #fff;
+      font-family: 'Segoe UI', sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-height: 100vh;
+      padding: 16px;
+    }
+
+    h1 {
+      font-size: 1.2rem;
+      letter-spacing: 0.15em;
+      color: #aaa;
+      margin-bottom: 14px;
+      text-transform: uppercase;
+    }
+
+    /* ── Video + canvas overlay ── */
+    #video-wrap {
+      position: relative;
+      width: 100%;
+      max-width: 480px;
+      border-radius: 14px;
+      overflow: hidden;
+      background: #111;
+    }
+
+    #video {
+      width: 100%;
+      display: block;
+      transform: scaleX(-1);   /* mirror for user comfort */
+    }
+
+    /* Status banner */
+    #status-banner {
+      position: absolute;
+      bottom: 0; left: 0; right: 0;
+      padding: 6px 12px;
+      font-size: 0.8rem;
+      background: rgba(0,0,0,0.55);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    #status-text  { color: #aaa; }
+    #fps-text     { color: #555; font-size: 0.7rem; }
+
+    /* ── BPM card ── */
+    #bpm-card {
+      margin-top: 18px;
+      width: 100%;
+      max-width: 480px;
+      background: #161616;
+      border-radius: 14px;
+      padding: 20px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    #bpm-row {
+      display: flex;
+      align-items: flex-end;
+      gap: 10px;
+    }
+
+    #bpm-label { color: #555; font-size: 0.75rem; letter-spacing: 0.1em; }
+
+    #bpm-value {
+      font-size: 4rem;
+      font-weight: 700;
+      line-height: 1;
+      color: #2ecc71;
+      transition: color 0.4s;
+    }
+
+    #bpm-unit { color: #555; font-size: 1rem; margin-bottom: 8px; }
+
+    /* Buffer bar */
+    #buf-wrap {
+      background: #222;
+      border-radius: 4px;
+      height: 4px;
+      overflow: hidden;
+    }
+    #buf-bar {
+      height: 100%;
+      background: #3498db;
+      width: 0%;
+      transition: width 0.5s;
+      border-radius: 4px;
+    }
+
+    /* Waveform */
+    #wave-canvas {
+      width: 100%;
+      height: 70px;
+      display: block;
+    }
+
+    /* Algo row */
+    #algo-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .algo-badge {
+      padding: 3px 10px;
+      border-radius: 20px;
+      font-size: 0.68rem;
+      background: #222;
+      color: #666;
+    }
+    .algo-badge.best {
+      background: #1a3a1a;
+      color: #2ecc71;
+    }
+
+    /* Alert */
+    #alert-box {
+      display: none;
+      width: 100%;
+      max-width: 480px;
+      margin-top: 10px;
+      padding: 10px 16px;
+      border-radius: 10px;
+      background: #2a0000;
+      color: #ff4444;
+      font-size: 0.85rem;
+      text-align: center;
+    }
+
+    /* Start button */
+    #start-btn {
+      margin-top: 16px;
+      padding: 12px 36px;
+      border: none;
+      border-radius: 30px;
+      background: #2ecc71;
+      color: #000;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.2s;
+    }
+    #start-btn:hover  { opacity: 0.85; }
+    #start-btn:disabled { background: #333; color: #666; cursor: default; }
+
+    #connecting-msg {
+      color: #555;
+      font-size: 0.8rem;
+      margin-top: 8px;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>❤️ rPPG Heart Rate Monitor</h1>
+
+  <div id="video-wrap">
+    <video id="video" autoplay playsinline muted></video>
+    <div id="status-banner">
+      <span id="status-text">Press Start to begin</span>
+      <span id="fps-text">FPS: --</span>
+    </div>
+  </div>
+
+  <div id="alert-box" id="alert-box">⚠️ ROI Covered — uncover your face!</div>
+
+  <button id="start-btn">Start</button>
+  <p id="connecting-msg"></p>
+
+  <div id="bpm-card">
+    <div>
+      <div id="bpm-label">HEART RATE</div>
+      <div id="bpm-row">
+        <div id="bpm-value">--</div>
+        <div id="bpm-unit">BPM</div>
+      </div>
+    </div>
+
+    <div id="buf-wrap"><div id="buf-bar"></div></div>
+
+    <canvas id="wave-canvas" width="440" height="70"></canvas>
+
+    <div id="algo-row">
+      <span class="algo-badge" id="badge-CHROM">CHROM</span>
+      <span class="algo-badge" id="badge-POS">POS</span>
+      <span class="algo-badge" id="badge-ICA">ICA</span>
+    </div>
+  </div>
+
+  <script>
+    const video      = document.getElementById('video');
+    const startBtn   = document.getElementById('start-btn');
+    const statusText = document.getElementById('status-text');
+    const fpsText    = document.getElementById('fps-text');
+    const bpmValue   = document.getElementById('bpm-value');
+    const bufBar     = document.getElementById('buf-bar');
+    const alertBox   = document.getElementById('alert-box');
+    const waveCanvas = document.getElementById('wave-canvas');
+    const waveCtx    = waveCanvas.getContext('2d');
+    const connectMsg = document.getElementById('connecting-msg');
+
+    let ws        = null;
+    let sending   = false;
+    let offscreen = null;
+    let offCtx    = null;
+
+    // ── WebSocket URL — auto-detect host ──────────────────────────────────────
+    const WS_URL = `ws://${location.host}/ws`;
+
+    // ── Draw waveform ──────────────────────────────────────────────────────────
+    function drawWave(wave) {
+      const W = waveCanvas.width;
+      const H = waveCanvas.height;
+      waveCtx.clearRect(0, 0, W, H);
+
+      if (!wave || wave.length < 2) return;
+
+      const mn  = Math.min(...wave);
+      const mx  = Math.max(...wave);
+      const rng = mx - mn || 1;
+
+      waveCtx.beginPath();
+      waveCtx.strokeStyle = '#2ecc71';
+      waveCtx.lineWidth   = 1.5;
+
+      wave.forEach((v, i) => {
+        const x = (i / (wave.length - 1)) * W;
+        const y = H - ((v - mn) / rng) * (H - 4) - 2;
+        i === 0 ? waveCtx.moveTo(x, y) : waveCtx.lineTo(x, y);
+      });
+      waveCtx.stroke();
+    }
+
+    // ── Send frames via WebSocket ──────────────────────────────────────────────
+    function startSending() {
+      if (!offscreen) {
+        offscreen     = document.createElement('canvas');
+        offscreen.width  = 320;
+        offscreen.height = 240;
+        offCtx = offscreen.getContext('2d');
+      }
+
+      sending = true;
+
+      async function sendFrame() {
+        if (!sending || !ws || ws.readyState !== WebSocket.OPEN) return;
+
+        offCtx.drawImage(video, 0, 0, 320, 240);
+        const b64 = offscreen.toDataURL('image/jpeg', 0.7);
+        ws.send(JSON.stringify({ type: 'frame', frame: b64 }));
+
+        setTimeout(sendFrame, 1000 / 15);   // 15 fps to server is enough
+      }
+      sendFrame();
+    }
+
+    // ── Handle server messages ─────────────────────────────────────────────────
+    function handleMessage(msg) {
+      const d = JSON.parse(msg.data);
+
+      // Alert box
+      alertBox.style.display = (d.status === 'covered') ? 'block' : 'none';
+
+      // Status text
+      if      (d.status === 'no_face') { statusText.textContent = '😐 Face not found'; bpmValue.textContent = '--'; }
+      else if (d.status === 'covered') { statusText.textContent = '🚫 ROI Covered!'; bpmValue.textContent = '--'; }
+      else if (d.motion)               { statusText.textContent = '🏃 Motion detected'; }
+      else if (d.buffer_pct < 100)     { statusText.textContent = `⏳ Buffering ${d.buffer_pct}%`; }
+      else                             { statusText.textContent = '🟢 LIVE'; }
+
+      // FPS
+      if (d.fps) fpsText.textContent = `FPS: ${d.fps}`;
+
+      // BPM
+      if (d.bpm) {
+        bpmValue.textContent = d.bpm;
+        bpmValue.style.color = d.bpm < 55 ? '#e74c3c'
+                             : d.bpm > 100 ? '#f39c12' : '#2ecc71';
+      }
+
+      // Buffer bar
+      if (d.buffer_pct !== undefined) bufBar.style.width = d.buffer_pct + '%';
+
+      // Waveform
+      if (d.wave) drawWave(d.wave);
+
+      // Algo badges
+      ['CHROM','POS','ICA','IMF'].forEach(a => {
+        const el = document.getElementById('badge-' + a);
+        if (!el) return;
+        const snr = d.snr_vals ? d.snr_vals[a] : null;
+        el.textContent  = snr !== undefined && snr !== null ? `${a} ${snr}` : a;
+        el.className    = 'algo-badge' + (d.best_algo === a ? ' best' : '');
+      });
+    }
+
+    // ── Start button ──────────────────────────────────────────────────────────
+    startBtn.addEventListener('click', async () => {
+      startBtn.disabled = true;
+      connectMsg.textContent = 'Connecting...';
+
+      // Get camera
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: 640, height: 480 },
+          audio: false
+        });
+        video.srcObject = stream;
+      } catch (e) {
+        connectMsg.textContent = '❌ Camera access denied';
+        startBtn.disabled = false;
+        return;
+      }
+
+      // Connect WebSocket
+      ws = new WebSocket(WS_URL);
+
+      ws.onopen = () => {
+        connectMsg.textContent = '';
+        statusText.textContent = 'Connected — keep face in view';
+        startSending();
+      };
+
+      ws.onmessage  = handleMessage;
+
+      ws.onerror = () => {
+        connectMsg.textContent = '❌ Connection error';
+        startBtn.disabled = false;
+      };
+
+      ws.onclose = () => {
+        sending = false;
+        statusText.textContent = 'Disconnected';
+        startBtn.disabled = false;
+        connectMsg.textContent = 'Reconnect by pressing Start again';
+      };
+    });
+  </script>
+</body>
+</html>
